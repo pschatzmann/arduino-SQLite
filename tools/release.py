@@ -36,6 +36,8 @@ UPSTREAM = LIB_ROOT / "original" / "sqlite"
 BUILD_DIR = LIB_ROOT / "build" / "release-host"
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 MAIN_BRANCH = "main"  # releases are always cut from and pushed to this branch
+RELEASE_PATHS = ["src", "library.properties", "examples", "tests", "tools",
+                 "README.md", ".gitignore", "LICENSE", "LICENSE-SQLITE.md"]
 
 # Boards that must compile the BasicUsage example: Raspberry Pi Pico only.
 BOARDS = [
@@ -155,7 +157,10 @@ def publish(version: str, tag: str) -> None:
     if run(["git", "rev-parse", "--verify", f"refs/tags/{release_tag}"], check=False).returncode == 0:
         raise ReleaseError(f"tag {release_tag} already exists")
 
-    run(["git", "add", "-A", "src", "library.properties", "examples", "tests", "tools", "docs", "README.md", ".gitignore"])
+    # Stage only paths that exist: a removed path (e.g. the old docs/ folder)
+    # makes `git add` fail and would abort the release.
+    paths = [p for p in RELEASE_PATHS if (LIB_ROOT / p).exists()]
+    run(["git", "add", "-A", *paths])
     if run(["git", "diff", "--cached", "--quiet"], check=False).returncode != 0:
         run(["git", "commit", "-m", f"Release {version}: SQLite {version} (upstream {tag})"])
     else:
