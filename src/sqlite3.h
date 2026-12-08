@@ -148,10 +148,10 @@ extern "C" {
 */
 #define SQLITE_VERSION        "3.55.0"
 #define SQLITE_VERSION_NUMBER 3055000
-#define SQLITE_SOURCE_ID      "2026-11-30 15:07:20 12bcd6764a954cbc021637e47f68fca07dd0439a2b34580541197afee517869e"
+#define SQLITE_SOURCE_ID      "2026-12-07 14:18:39 c63252be05c68d554991a6c822b67595ea358916c16f2c27d1c611000e56a985"
 #define SQLITE_SCM_BRANCH     "trunk"
-#define SQLITE_SCM_TAGS       ""
-#define SQLITE_SCM_DATETIME   "2026-11-30T15:07:20.371Z"
+#define SQLITE_SCM_TAGS       "release major-release version-3.55.0"
+#define SQLITE_SCM_DATETIME   "2026-12-07T14:18:39.794Z"
 
 /*
 ** CAPI3REF: Run-Time Library Version Numbers
@@ -1472,6 +1472,16 @@ typedef const char *sqlite3_filename;
 ** is returned, then non-zero or zero is written into *pResOut to indicate
 ** whether or not the file is accessible.
 **
+** [[sqlite3_vfs.xDelete]]
+** The xDelete() method deletes the file named by its second argument.
+** If the third argument, syncDir, is non-zero, then xDelete should
+** not return until the deletion has been made durable, presumably by
+** syncing the directory structure to disk. The xDelete method must return
+** [SQLITE_OK] if it succeeds, or else [SQLITE_IOERR] or one of its
+** [extended result codes|extended variants] (e.g. [SQLITE_IOERR_DELETE])
+** if it fails. Returning any other value from xDelete may lead to undefined
+** behavior.
+**
 ** ^SQLite will always allocate at least mxPathname+1 bytes for the
 ** output buffer xFullPathname.  The exact size of the output buffer
 ** is also passed as a parameter to both  methods. If the output buffer
@@ -1786,9 +1796,22 @@ SQLITE_API int sqlite3_db_config(sqlite3*, int op, ...);
 ** a memory allocation given a particular requested size.  Most memory
 ** allocators round up memory allocations at least to the next multiple
 ** of 8.  Some allocators round up to a larger multiple or to a power of 2.
-** Every memory allocation request coming in through [sqlite3_malloc()]
-** or [sqlite3_realloc()] first calls xRoundup.  If xRoundup returns 0,
-** that causes the corresponding memory allocation to fail.
+** Every request coming in through [sqlite3_realloc()] to resize an
+** existing allocation first calls xRoundup.  A new allocation requested
+** through [sqlite3_malloc()] or [sqlite3_realloc()] with a NULL pointer
+** also calls xRoundup first, except when memory statistics are disabled
+** using [SQLITE_CONFIG_MEMSTATUS], in which case SQLite passes the
+** requested size directly to xMalloc.  Hence xMalloc must itself fail
+** any request that is too large, even if xRoundup also rejects it.
+** If xRoundup returns 0, that causes the corresponding memory allocation
+** to fail.
+** Otherwise, xRoundup must return a value that is at least as large as
+** its argument.
+** SQLite does not check the value returned by xRoundup.  Instead, it
+** passes that value to xMalloc or xRealloc.  Hence, an xRoundup that can
+** return 0 must be paired with an xMalloc that returns NULL when its
+** argument is 0, and with an xRealloc that returns NULL and leaves the
+** prior allocation unchanged when its second argument is 0.
 **
 ** The xInit method initializes the memory allocator.  For example,
 ** it might allocate any required mutexes or initialize internal data
@@ -2659,15 +2682,16 @@ struct sqlite3_mem_methods {
 **
 ** [[SQLITE_DBCONFIG_FP_DIGITS]]
 ** <dt>SQLITE_DBCONFIG_FP_DIGITS</dt>
-** <dd>The configuration settings is a no-op as of 2026-11-20 (first
-** release 3.55.0). Originally, the SQLITE_DBCONFIG_FP_DIGITS
+** <dd>The configuration settings is a no-op as of version 3.55.0
+** ([dateof:3.55.0]).  Originally, the SQLITE_DBCONFIG_FP_DIGITS
 ** setting was is a small integer that determines the number of significant
-** digits that SQLite will attempt to preserve when converting floating point
-** numbers (IEEE 754 "doubles") into text.  However, later discovered
-** that changing this value from its default can cause stale indexes.  For
-** that reason, the setting was removed.  There is still a test-control that
-** can be used to change the value for testing purposes, but as with all
-** test-controls, it should not be used by ordinary application.
+** digits that SQLite wwould attempt to preserve when converting floating point
+** numbers (IEEE 754 "doubles") into text.  Third-party LLM-assisted bug
+** hunters later discovered that changing this value from its default can
+** create stale indexes.  For that reason, the setting has been removed. There
+** is still a test-control that can be used to change the value for testing
+** purposes, but as with all test-controls, it should not be used by ordinary
+** application.
 **
 ** [[SQLITE_DBCONFIG_VDBE_TRACE]]
 ** <dt>SQLITE_DBCONFIG_VDBE_TRACE</dt>
@@ -4414,7 +4438,9 @@ SQLITE_API int sqlite3_limit(sqlite3*, int id, int newVal);
 **
 ** [[SQLITE_LIMIT_PARSER_DEPTH]] ^(<dt>SQLITE_LIMIT_PARSER_DEPTH</dt>
 ** <dd>The maximum depth of the LALR(1) parser stack used to analyze
-** input SQL statements.</dd>)^
+** input SQL statements.)^  The parser always has room for a stack of
+** at least 50 entries, so a limit smaller than that is not enforced
+** and acts like a limit of 50.</dd>
 **
 ** [[SQLITE_LIMIT_COMPOUND_SELECT]] ^(<dt>SQLITE_LIMIT_COMPOUND_SELECT</dt>
 ** <dd>The maximum number of terms in a compound SELECT statement.</dd>)^
@@ -11971,6 +11997,26 @@ SQLITE_API void sqlite3session_table_filter(
 ** row with the same primary key values inserted while a session object is
 ** active, the resulting changeset will contain an UPDATE change instead of
 ** a DELETE and an INSERT.
+**
+** The sessions module considers primary key values to be the same only if
+** they have identical types and byte-for-byte identical content. This is
+** slightly different from the way it is defined in SQL in some cases,
+** especially when PRIMARY KEY columns use a collation sequence other than
+** "BINARY". For example, in the following:
+**
+** <pre>
+**      CREATE TABLE t1(a COLLATE nocase PRIMARY KEY, b);
+**
+**      UPDATE t1 SET a = 'ab', b = ?  WHERE a = 'AB';
+**      UPDATE t1 SET a = 2.0, b = ?  WHERE a = 2 AND typeof(a)=='integer';
+** </pre>
+**
+** the effects of both of the UPDATE statements (assuming they each modify a
+** single row) are recorded as a separate DELETE and INSERT within the
+** changeset. Even though a single row is modified in both cases, the
+** session module sees them as two different rows because the primary
+** key values before and after the UPDATE, although equal in SQL, do
+** not have exactly the same type and content.
 **
 ** When a session object is disabled (see the [sqlite3session_enable()] API),
 ** it does not accumulate records when rows are inserted, updated or deleted.
