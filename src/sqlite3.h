@@ -148,10 +148,10 @@ extern "C" {
 */
 #define SQLITE_VERSION        "3.56.0"
 #define SQLITE_VERSION_NUMBER 3056000
-#define SQLITE_SOURCE_ID      "2026-12-08 13:43:25 aae6c0f88afedfaffee7e21539f902b2db258a506101b27062b988df375ee5ba"
+#define SQLITE_SOURCE_ID      "2026-12-14 21:29:59 82ccc85dd72325c2cf547df3cf9c1473421dbc1b47f2b087ca77a9f3ba7e0cf9"
 #define SQLITE_SCM_BRANCH     "trunk"
 #define SQLITE_SCM_TAGS       ""
-#define SQLITE_SCM_DATETIME   "2026-12-08T13:43:25.351Z"
+#define SQLITE_SCM_DATETIME   "2026-12-14T21:29:59.093Z"
 
 /*
 ** CAPI3REF: Run-Time Library Version Numbers
@@ -4490,6 +4490,25 @@ SQLITE_API int sqlite3_limit(sqlite3*, int id, int newVal);
 ** SQLite may refuse to compile a statement if the number of CTEs simply
 ** approaches this limit.  Set this limit to 0 to disable the restriction.
 ** </dd>)^
+**
+** [[SQLITE_LIMIT_RECURSION]] ^(<dt>SQLITE_LIMIT_RECURSION</dt>
+** <dd>The maximum recursion depth.  The recursion depth is the number
+** of nested calls to [sqlite3_prepare()] (in any of its variants) and
+** to [sqlite3_step()] that are active at the same time on a single
+** database connection.  Recursion happens when an
+** [application-defined SQL function], [virtual table] method, or other
+** callback runs SQL of its own.)^  ^The check is made when an SQL
+** statement is prepared and when it starts running, so a prepare or
+** a statement that would exceed this limit fails with SQLITE_ERROR.
+** Loading the database schema uses one level of recursion beneath the
+** statement that caused the load, so a limit of 1 might cause
+** spurious errors.  ^An attempt to set this limit below the current
+** recursion depth sets it to the current recursion depth instead.
+** ^Lowering this limit below the highwater mark reported by
+** [SQLITE_DBSTATUS_RECURSION] also lowers the highwater mark to
+** the new limit.
+** The current and highwater recursion depths are available using
+** [sqlite3_db_status()] with [SQLITE_DBSTATUS_RECURSION].</dd>
 ** </dl>
 */
 #define SQLITE_LIMIT_LENGTH                    0
@@ -4508,6 +4527,7 @@ SQLITE_API int sqlite3_limit(sqlite3*, int id, int newVal);
 #define SQLITE_LIMIT_SCHEMA                   13
 #define SQLITE_LIMIT_TRIGGER_STEPS            14
 #define SQLITE_LIMIT_CTES                     15
+#define SQLITE_LIMIT_RECURSION                16
 
 /*
 ** CAPI3REF: Prepare Flags
@@ -4653,6 +4673,11 @@ SQLITE_API int sqlite3_limit(sqlite3*, int id, int newVal);
 ** always used to do, [sqlite3_step()] will automatically recompile the SQL
 ** statement and try to run it again. As many as [SQLITE_MAX_SCHEMA_RETRY]
 ** retries will occur before sqlite3_step() gives up and returns an error.
+** ^A statement is only recompiled and restarted if it has not yet
+** returned any rows during the current run.  ^If the schema is reset
+** after the statement has returned one or more rows, the statement
+** is not restarted, since that would return the same rows a second time.
+** Instead, a later call to [sqlite3_step()] might return [SQLITE_SCHEMA].
 ** </li>
 **
 ** <li>
@@ -5366,6 +5391,20 @@ SQLITE_API const void *sqlite3_column_decltype16(sqlite3_stmt*,int);
 ** can be obtained by calling [sqlite3_reset()] on the
 ** [prepared statement].  ^In the "v2" interface,
 ** the more specific error code is returned directly by sqlite3_step().
+**
+** [SQLITE_SCHEMA] is usually returned, if at all, by the first call to
+** sqlite3_step() of a run, and with the "v2" interfaces only after the
+** statement has been automatically recompiled [SQLITE_MAX_SCHEMA_RETRY]
+** times.  ^However, if the schema is reset while a statement is paused
+** between rows, then a later call to sqlite3_step() for that statement
+** might return [SQLITE_SCHEMA] instead of [SQLITE_ROW] or [SQLITE_DONE].
+** This can happen when the same [database connection] runs
+** [PRAGMA writable_schema=RESET] or a DDL statement that fails partway
+** through, either directly or from within an application-defined SQL
+** function or virtual table method, while the statement is paused.
+** ^The statement is not automatically restarted in that case, because
+** the rows it has already returned would be returned again.  The
+** application should call [sqlite3_reset()] and start over, if desired.
 **
 ** [SQLITE_MISUSE] means that this routine was called inappropriately.
 ** Perhaps it was called on a [prepared statement] that has
@@ -9338,6 +9377,17 @@ SQLITE_API int sqlite3_db_status64(sqlite3*,int,sqlite3_int64*,sqlite3_int64*,in
 ** (SQLITE_DBSTATUS_TEMPBUF_SPILL) and SQLITE_DBSTATUS_CACHE_WRITE.
 ** Resetting one will reduce the other.)^
 ** </dd>
+**
+** [[SQLITE_DBSTATUS_RECURSION]] ^(<dt>SQLITE_DBSTATUS_RECURSION</dt>
+** <dd>This parameter returns the current recursion depth, as defined
+** for [SQLITE_LIMIT_RECURSION], and the highwater mark of the
+** recursion depth.)^  ^Resetting the highwater mark sets it to the
+** current recursion depth.  ^The highwater mark is never greater than
+** the current [SQLITE_LIMIT_RECURSION] setting.  Use this parameter to see how close an
+** application comes to the [SQLITE_LIMIT_RECURSION] limit.
+** ^If SQLite is compiled with SQLITE_MAX_RECURSION=0 then both the
+** current value and the highwater mark are always 0.
+** </dd>
 ** </dl>
 */
 #define SQLITE_DBSTATUS_LOOKASIDE_USED       0
@@ -9354,7 +9404,8 @@ SQLITE_API int sqlite3_db_status64(sqlite3*,int,sqlite3_int64*,sqlite3_int64*,in
 #define SQLITE_DBSTATUS_CACHE_USED_SHARED   11
 #define SQLITE_DBSTATUS_CACHE_SPILL         12
 #define SQLITE_DBSTATUS_TEMPBUF_SPILL       13
-#define SQLITE_DBSTATUS_MAX                 13   /* Largest defined DBSTATUS */
+#define SQLITE_DBSTATUS_RECURSION           14
+#define SQLITE_DBSTATUS_MAX                 14   /* Largest defined DBSTATUS */
 
 
 /*
